@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 
 // นำเข้า db สำหรับเชื่อมต่อฐานข้อมูล
 import db from "../../../lib/db";
-
+import bcrypt from "bcryptjs";
 // ============================================================================
 // GET By ID Function
 // Path: /src/app/api/users/[id]/route.js
@@ -76,222 +76,169 @@ export async function GET(request, context) {
 // (ส่วนนี้ยังเป็นโค้ดจำลองจากโค้ดเดิมของคุณ)
 // ============================================================================
 
-// ============================================================================
-// PUT By ID Function
-// ใช้สำหรับแก้ไขข้อมูลผู้ใช้ตาม ID
-// Path: /src/app/api/users/[id]/route.js
-// ============================================================================
-
-export async function PUT(request, context) {
+//================================================================================
+// PUT By ID Function (/src/app/api/users/[id]/route.js)
+//================================================================================
+// Handler สำหรับรับคำขอแบบ PUT ผ่าน Dynamic Route เช่น PUT /api/users/5
+export async function PUT(req, { params }) {
   try {
-    // รับ ID จาก URL
-    const { id } = await context.params;
-    const userId = Number(id);
+    // 1. ดึงค่า id จาก URL parameter (Next.js 15+ ต้อง await params ก่อนเสมอ)
+    const { id } = await params;
 
-    // ตรวจสอบ ID
-    if (!Number.isInteger(userId) || userId <= 0) {
+    // ตรวจสอบว่า id ที่ส่งมาใน URL เป็นตัวเลขที่ถูกต้องหรือไม่
+    if (!id || isNaN(Number(id))) {
+      return NextResponse.json(
+        { error: 'รหัส id ใน URL ไม่ถูกต้อง' },
+        { status: 400 }
+      );
+    }
+
+    // 2. รับข้อมูลที่ต้องการแก้ไขจาก Request body
+    const body = await req.json();
+    const { firstname, fullname, lastname, username, password, status } = body;
+
+    // ตรวจสอบฟิลด์บังคับ (ไม่รวม password เพราะอาจไม่ได้เปลี่ยนรหัสผ่านทุกครั้ง)
+    if (!firstname || !fullname || !lastname || !username || !status) {
       return NextResponse.json(
         {
-          status: "error",
-          message: "Invalid user ID",
+          error:
+            'กรุณากรอกข้อมูลให้ครบถ้วน (firstname, fullname, lastname, username, status)',
         },
         { status: 400 }
       );
     }
 
-    // อ่านข้อมูลจาก Request Body เป็นข้อความ
-    const rawBody = await request.text();
-
-    // ตรวจสอบว่า Body ว่างหรือไม่
-    if (!rawBody.trim()) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "Request body is empty",
-        },
-        { status: 400 }
-      );
-    }
-
-    // แปลงข้อความเป็น JSON
-    let body;
-
-    try {
-      body = JSON.parse(rawBody);
-    } catch (parseError) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "Invalid JSON format",
-        },
-        { status: 400 }
-      );
-    }
-
-    // กำหนดฟิลด์ที่อนุญาตให้แก้ไข
-    const allowedFields = [
-      "firstname",
-      "fullname",
-      "lastname",
-      "username",
-      "password",
-      "status",
-    ];
-
-    // เลือกเฉพาะฟิลด์ที่อนุญาตให้แก้ไข
-    const updates = {};
-
-    for (const field of allowedFields) {
-      if (body[field] !== undefined) {
-        updates[field] = body[field];
-      }
-    }
-
-    // ตรวจสอบว่ามีข้อมูลที่ต้องการแก้ไขหรือไม่
-    const fields = Object.keys(updates);
-
-    if (fields.length === 0) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "No data to update",
-        },
-        { status: 400 }
-      );
-    }
-
-    // สร้างคำสั่ง SQL สำหรับแก้ไขข้อมูล
-    const setClause = fields
-      .map((field) => `${field} = ?`)
-      .join(", ");
-
-    const values = fields.map((field) => updates[field]);
-
-    // ตรวจสอบว่ามีผู้ใช้ ID นี้อยู่หรือไม่
-    const [existingUsers] = await db.query(
-      "SELECT id FROM tbl_users WHERE id = ? LIMIT 1",
-      [userId]
+    // 3. ตรวจสอบว่ามีผู้ใช้งาน id นี้อยู่ในฐานข้อมูลจริงหรือไม่
+    const [targetUser] = await db.query(
+      'SELECT id FROM tbl_users WHERE id = ? LIMIT 1',
+      [id]
     );
 
-    if (existingUsers.length === 0) {
+    if (targetUser.length === 0) {
       return NextResponse.json(
-        {
-          status: "error",
-          message: "User not found",
-        },
+        { error: 'ไม่พบข้อมูลผู้ใช้ที่ต้องการแก้ไข' },
         { status: 404 }
       );
     }
 
-    // แก้ไขข้อมูลในฐานข้อมูล
-    await db.query(
-      `UPDATE tbl_users SET ${setClause}, updated_at = CURRENT_TIMESTAMP WHERE id = ?`,
-      [...values, userId]
+    // 4. ตรวจสอบว่า username ใหม่ไปซ้ำกับผู้ใช้อื่น (ที่ไม่ใช่ id ตัวเอง) หรือไม่
+    const [duplicateUser] = await db.query(
+      'SELECT id FROM tbl_users WHERE username = ? AND id != ? LIMIT 1',
+      [username.trim(), id]
     );
 
-    // ส่งผลลัพธ์กลับ
-    return NextResponse.json(
-      {
-        status: "ok",
-        message: `แก้ไขข้อมูลผู้ใช้ ID: ${userId} สำเร็จ`,
-        id: userId,
-        updatedFields: fields,
-      },
-      { status: 200 }
-    );
+    if (duplicateUser.length > 0) {
+      return NextResponse.json(
+        { error: 'Username นี้ถูกใช้งานโดยผู้ใช้อื่นแล้ว' },
+        { status: 409 }
+      );
+    }
 
-  } catch (error) {
-    // แสดงรายละเอียด Error ใน Terminal
-    console.error("Update user error:", error);
+    // 5. เตรียมคำสั่ง SQL สำหรับอัปเดตข้อมูล
+    let sql = `
+      UPDATE tbl_users
+      SET firstname = ?, fullname = ?, lastname = ?, username = ?, status = ?
+      WHERE id = ?
+    `;
+    const values = [
+      firstname.trim(),
+      fullname.trim(),
+      lastname.trim(),
+      username.trim(),
+      status.trim(),
+      id,
+    ];
+
+    // หากมีการส่ง password ใหม่มาด้วย ให้แฮชและเพิ่มเข้าไปในคำสั่ง UPDATE
+    if (password && password.trim() !== '') {
+      const hashedPassword = await bcrypt.hash(password, 10);
+      sql = `
+        UPDATE tbl_users
+        SET firstname = ?, fullname = ?, lastname = ?, username = ?, password = ?, status = ?
+        WHERE id = ?
+      `;
+      values.splice(4, 0, hashedPassword); // แทรก hashedPassword ก่อนค่า id
+    }
+
+    // สั่งอัปเดตข้อมูลลงฐานข้อมูล
+    await db.query(sql, values);
+
+    // 6. ส่งผลลัพธ์กลับเมื่อแก้ไขสำเร็จ
+    return NextResponse.json({
+      status: 'ok',
+      message: 'แก้ไขข้อมูลผู้ใช้สำเร็จ',
+      data: {
+        id: Number(id),
+        firstname: firstname.trim(),
+        fullname: fullname.trim(),
+        lastname: lastname.trim(),
+        username: username.trim(),
+        status: status.trim(),
+      },
+    });
+  } catch (err) {
+    console.error('Database update error:', err);
+
+    if (err.code === 'ER_DUP_ENTRY') {
+      return NextResponse.json(
+        { error: 'ข้อมูลซ้ำในระบบ' },
+        { status: 409 }
+      );
+    }
 
     return NextResponse.json(
-      {
-        status: "error",
-        message: "Database update error",
-        details: error.message,
-      },
+      { error: 'Database error', details: err.message },
       { status: 500 }
     );
   }
 }
-// ============================================================================
-// DELETE By ID Function
-// ใช้สำหรับลบข้อมูลผู้ใช้ตาม ID
-// Path: /src/app/api/users/[id]/route.js
-// ============================================================================
+//================================================================================
+// DELETE By ID Function (/src/app/api/users/[id]/route.js)
+//================================================================================
 
-export async function DELETE(request, context) {
+// Handler สำหรับรับคำขอแบบ DELETE เพื่อลบข้อมูลผู้ใช้ตาม id เช่น DELETE /api/users/5
+export async function DELETE(req, { params }) {
   try {
-    // รับค่า ID จาก URL
-    const { id } = await context.params;
+    // 1. ดึงค่า id จาก URL parameter (Next.js 15+ ต้อง await params ก่อนเสมอ)
+    const { id } = await params;
 
-    // แปลง ID เป็นตัวเลข
-    const userId = Number(id);
-
-    // ตรวจสอบว่า ID ถูกต้องหรือไม่
-    if (!Number.isInteger(userId) || userId <= 0) {
+    // ตรวจสอบว่า id ที่ส่งมาใน URL เป็นตัวเลขที่ถูกต้องหรือไม่
+    if (!id || isNaN(Number(id))) {
       return NextResponse.json(
-        {
-          status: "error",
-          message: "Invalid user ID",
-        },
-        { status: 400 }
+        { error: 'รหัส id ใน URL ไม่ถูกต้อง' },
+        { status: 400 } // Bad Request
       );
     }
 
-    // ตรวจสอบว่ามีผู้ใช้ ID นี้อยู่ในฐานข้อมูลหรือไม่
-    const [existingUsers] = await db.query(
-      "SELECT id FROM tbl_users WHERE id = ? LIMIT 1",
-      [userId]
+    // 2. ตรวจสอบว่ามีผู้ใช้งาน id นี้อยู่จริงในฐานข้อมูลหรือไม่
+    const [targetUser] = await db.query(
+      'SELECT id FROM tbl_users WHERE id = ? LIMIT 1',
+      [id]
     );
 
-    if (existingUsers.length === 0) {
+    if (targetUser.length === 0) {
       return NextResponse.json(
-        {
-          status: "error",
-          message: "User not found",
-        },
-        { status: 404 }
+        { error: 'ไม่พบข้อมูลผู้ใช้ที่ต้องการลบ' },
+        { status: 404 } // Not Found
       );
     }
 
-    // ลบข้อมูลผู้ใช้จากฐานข้อมูล
-    const [result] = await db.query(
-      "DELETE FROM tbl_users WHERE id = ?",
-      [userId]
-    );
+    // 3. สั่งลบข้อมูลออกจากตาราง tbl_users โดยใช้ parameterized query (?)
+    await db.query('DELETE FROM tbl_users WHERE id = ?', [id]);
 
-    // ตรวจสอบว่ามีการลบแถวข้อมูลจริงหรือไม่
-    if (result.affectedRows === 0) {
-      return NextResponse.json(
-        {
-          status: "error",
-          message: "User not found",
-        },
-        { status: 404 }
-      );
-    }
+    // 4. ส่งผลลัพธ์กลับเมื่อลบข้อมูลสำเร็จ
+    return NextResponse.json({
+      status: 'ok',
+      message: 'ลบข้อมูลผู้ใช้สำเร็จ',
+      deletedId: Number(id),
+    });
+  } catch (err) {
+    // บันทึก error ไว้ดูใน server log
+    console.error('Database delete error:', err);
 
-    // ส่งผลลัพธ์กลับ
+    // กรณีเกิดข้อผิดพลาดอื่น ๆ จากฐานข้อมูลหรือระบบ
     return NextResponse.json(
-      {
-        status: "ok",
-        message: `ลบข้อมูลผู้ใช้ ID: ${userId} สำเร็จ`,
-        id: userId,
-      },
-      { status: 200 }
-    );
-
-  } catch (error) {
-    // แสดงข้อผิดพลาดใน Terminal
-    console.error("Delete user error:", error);
-
-    return NextResponse.json(
-      {
-        status: "error",
-        message: "Database delete error",
-        details: error.message,
-      },
+      { error: 'Database error', details: err.message },
       { status: 500 }
     );
   }

@@ -1,6 +1,7 @@
 
 import { NextResponse } from "next/server";
 import db from "../../lib/db";
+import bcrypt from "bcryptjs";
 
 // ==========================================
 // GET: ดึงข้อมูลผู้ใช้ทั้งหมด
@@ -13,10 +14,12 @@ export async function GET() {
         firstname,
         fullname,
         lastname,
+        password,
         username,
         status,
         created_at,
         updated_at
+
       FROM tbl_users
     `);
 
@@ -43,33 +46,14 @@ export async function GET() {
 // ==========================================
 // POST: เพิ่มข้อมูลผู้ใช้
 // ==========================================
-export async function POST(request) {
+// Handler สำหรับเพิ่มข้อมูลผู้ใช้ใหม่ (POST)
+
+export async function POST(req) {
   try {
-    const rawBody = await request.text();
+    // รับข้อมูล JSON จาก Request
+    const body = await req.json();
 
-    if (!rawBody.trim()) {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "ไม่พบข้อมูลที่ส่งมา (Request body is empty)",
-        },
-        { status: 400 }
-      );
-    }
-
-    let body;
-    try {
-      body = JSON.parse(rawBody);
-    } catch {
-      return NextResponse.json(
-        {
-          success: false,
-          message: "รูปแบบ JSON ไม่ถูกต้อง",
-        },
-        { status: 400 }
-      );
-    }
-
+    // ดึงข้อมูลจาก body
     const {
       firstname,
       fullname,
@@ -79,39 +63,117 @@ export async function POST(request) {
       status = "active",
     } = body;
 
-    if (!firstname || !fullname || !lastname || !username || !password || !status) {
+    // ตรวจสอบข้อมูลที่จำเป็น
+    if (
+      !firstname ||
+      !fullname ||
+      !lastname ||
+      !username ||
+      !password
+    ) {
       return NextResponse.json(
         {
-          success: false,
-          message: "กรุณากรอกข้อมูลให้ครบถ้วน",
+          error: "กรุณากรอกข้อมูลให้ครบถ้วน",
         },
         { status: 400 }
       );
     }
 
+    // ตรวจสอบประเภทข้อมูล
+    if (
+      typeof firstname !== "string" ||
+      typeof fullname !== "string" ||
+      typeof lastname !== "string" ||
+      typeof username !== "string" ||
+      typeof password !== "string" ||
+      typeof status !== "string"
+    ) {
+      return NextResponse.json(
+        { error: "รูปแบบข้อมูลไม่ถูกต้อง" },
+        { status: 400 }
+      );
+    }
+
+    // ตัดช่องว่างหน้าและหลัง
+    const first = firstname.trim();
+    const full = fullname.trim();
+    const last = lastname.trim();
+    const user = username.trim();
+    const stat = status.trim();
+
+    // ตรวจสอบข้อมูลหลังตัดช่องว่าง
+    if (!first || !full || !last || !user || !password.trim()) {
+      return NextResponse.json(
+        { error: "กรุณากรอกข้อมูลให้ครบถ้วน" },
+        { status: 400 }
+      );
+    }
+
+    // ตรวจสอบ username ซ้ำ
+    const [existing] = await db.query(
+      "SELECT id FROM tbl_users WHERE username = ? LIMIT 1",
+      [user]
+    );
+
+    if (existing.length > 0) {
+      return NextResponse.json(
+        { error: "Username นี้ถูกใช้งานแล้ว" },
+        { status: 409 }
+      );
+    }
+
+    // เข้ารหัสรหัสผ่าน
+    const hashedPassword = await bcrypt.hash(password, 10);
+
+    // เพิ่มข้อมูลลงฐานข้อมูล
     const [result] = await db.query(
       `INSERT INTO tbl_users
       (firstname, fullname, lastname, username, password, status)
       VALUES (?, ?, ?, ?, ?, ?)`,
-      [firstname, fullname, lastname, username, password, status]
+      [
+        first,
+        full,
+        last,
+        user,
+        hashedPassword,
+        stat,
+      ]
     );
 
+    // ส่งผลลัพธ์กลับ
     return NextResponse.json(
       {
-        success: true,
+        status: "ok",
         message: "เพิ่มข้อมูลผู้ใช้สำเร็จ",
-        insertId: result.insertId,
+        id: result.insertId,
+        data: {
+          id: result.insertId,
+          firstname: first,
+          fullname: full,
+          lastname: last,
+          username: user,
+          status: stat,
+        },
       },
       { status: 201 }
     );
-  } catch (error) {
-    console.error("POST Error:", error);
 
+  } catch (err) {
+    console.error("Database insert error:", err);
+
+    // ตรวจสอบข้อมูลซ้ำ
+    if (err.code === "ER_DUP_ENTRY") {
+      return NextResponse.json(
+        { error: "ข้อมูลซ้ำในระบบ" },
+        { status: 409 }
+      );
+    }
+
+    // กรณีเกิดข้อผิดพลาด
     return NextResponse.json(
       {
-        success: false,
-        message: "เกิดข้อผิดพลาดในการเพิ่มข้อมูล",
-        error: error.message,
+        error: "Database error",
+        details: err.message,
       },
       { status: 500 }
     );
